@@ -1,0 +1,75 @@
+# Hermes Agent sandbox with the GPU. sandbox/hermes/setup.sh writes .env (the settings below)
+# and compose.mounts.yml (the read-only mounts the workspace needs); docs/hermes-sandbox.md.
+#
+#   sandbox/hermes/hermes.sh            # Hermes, interactive, in the workspace
+#   sandbox/hermes/hermes.sh shell      # a shell in the sandbox
+#
+# What the container can reach:
+#   files    the workspace (read-write) at its host path; models/, hf-cache/, the venv's Python
+#            and the CUDA toolkit read-only (compose.mounts.yml). No home, no ~/.ssh, no git
+#            credentials, no Docker socket.
+#   network  loopback, DNS, the model server (ALLOW_ENDPOINTS) and the cloud provider's HTTPS
+#            host (FIREWALL_DOMAINS). Nothing else, no published port.
+#   GPU      the card, through the NVIDIA container toolkit.
+name: hyperinkling-hermes
+
+services:
+  hermes:
+    build:
+      context: ..
+      dockerfile: hermes/Dockerfile
+      args:
+        BASE: ${BASE:-ubuntu:24.04}
+        UID: ${UID:-1000}
+        GID: ${GID:-1000}
+        EXTRA_PACKAGES: ${EXTRA_PACKAGES:-}
+        HERMES_INSTALL_ARGS: ${HERMES_INSTALL_ARGS:-}
+    image: hyperinkling-hermes:latest
+    hostname: hermes-sandbox
+    init: true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETUID, SETGID, SETPCAP]
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${MEM_LIMIT:-26g}
+    pids_limit: 4096
+    shm_size: ${SHM_SIZE:-8g}
+    ipc: private
+    # The host itself, for a model server on this machine (it must listen on an address the
+    # container can reach: the docker bridge, 0.0.0.0, or the Tailscale address).
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    env_file:
+      - path: ${SECRETS_FILE:-/dev/null}
+        required: false
+    environment:
+      FIREWALL_DOMAINS: ${FIREWALL_DOMAINS:-}
+      ALLOW_DOMAINS: ${ALLOW_DOMAINS:-}
+      ALLOW_ENDPOINTS: ${ALLOW_ENDPOINTS:-}
+      FIREWALL_CHECK_URL: ""
+      LOCAL_BASE_URL: ${LOCAL_BASE_URL:-}
+      LOCAL_MODEL: ${LOCAL_MODEL:-}
+      PATH: /home/agent/.local/bin:${NSYS_BIN:-/usr/local/bin}:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin
+      GIT_AUTHOR_NAME: Hermes (sandbox)
+      GIT_AUTHOR_EMAIL: hermes-sandbox@localhost
+      GIT_COMMITTER_NAME: Hermes (sandbox)
+      GIT_COMMITTER_EMAIL: hermes-sandbox@localhost
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: safe.directory
+      GIT_CONFIG_VALUE_0: "*"
+    working_dir: ${WORKSPACE:?run sandbox/hermes/setup.sh first}
+    volumes:
+      - ${WORKSPACE}:${WORKSPACE}
+      # Hermes itself, its config, memory, skills and sessions. Filled from the image on the
+      # first start; `hermes.sh update` updates Hermes in here.
+      - hermes-home:/home/agent
+
+volumes:
+  hermes-home:

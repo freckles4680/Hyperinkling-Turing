@@ -13,3 +13,4 @@ CLAUDE.local.md
 bench/quality-data/
 profiles/
 sandbox/.empty/
+sandbox/hermes/compose.mounts.yml
