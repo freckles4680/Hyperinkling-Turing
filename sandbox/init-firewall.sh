@@ -7,9 +7,17 @@
 # ALLOW_DOMAINS (sandbox/.env) adds hosts, e.g. "pypi.org files.pythonhosted.org" for a pip
 # install. The names are resolved once, at container start: restart the container after a
 # change, or when a host's addresses moved.
+#
+# Other agents (sandbox/hermes/) set these instead of the Anthropic defaults:
+#   FIREWALL_DOMAINS    the HTTPS hosts always allowed (default: Anthropic's)
+#   ALLOW_ENDPOINTS     host:port pairs on any port, e.g. a local model server
+#                       "host.docker.internal:8080 100.101.102.103:8080"
+#   FIREWALL_CHECK_URL  a URL that must answer once the rules are in (empty: no check)
 set -euo pipefail
 
-domains="api.anthropic.com claude.ai claude.com console.anthropic.com platform.claude.com ${ALLOW_DOMAINS:-}"
+domains="${FIREWALL_DOMAINS-api.anthropic.com claude.ai claude.com console.anthropic.com platform.claude.com} ${ALLOW_DOMAINS:-}"
+endpoints="${ALLOW_ENDPOINTS:-}"
+check_url="${FIREWALL_CHECK_URL-https://api.anthropic.com}"
 
 iptables -F INPUT
 iptables -F OUTPUT
@@ -35,6 +43,18 @@ for domain in $domains; do
 		iptables -A OUTPUT -p tcp -d "$ip" --dport 443 -j ACCEPT
 	done
 done
+for endpoint in $endpoints; do
+	host=${endpoint%:*} port=${endpoint##*:}
+	case "$port" in '' | *[!0-9]*) echo "firewall: '$endpoint' is not host:port, left out" >&2; continue ;; esac
+	ips=$(getent ahostsv4 "$host" | awk '{print $1}' | sort -u || true)
+	if [ -z "$ips" ]; then
+		echo "firewall: cannot resolve $host, left out" >&2
+		continue
+	fi
+	for ip in $ips; do
+		iptables -A OUTPUT -p tcp -d "$ip" --dport "$port" -j ACCEPT
+	done
+done
 # Refuse (not drop) the rest, so that a blocked call fails at once instead of timing out.
 iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited
 
@@ -53,9 +73,12 @@ if curl -s --max-time 5 -o /dev/null https://example.com; then
 	echo "firewall: example.com is reachable, the allowlist is not working" >&2
 	exit 1
 fi
-code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' https://api.anthropic.com || true)
-if [ "$code" = 000 ]; then
-	echo "firewall: api.anthropic.com is not reachable" >&2
-	exit 1
+if [ -n "$check_url" ]; then
+	code=$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "$check_url" || true)
+	if [ "$code" = 000 ]; then
+		echo "firewall: $check_url is not reachable" >&2
+		exit 1
+	fi
 fi
-echo "firewall: outbound limited to loopback, DNS and https://{$(echo "$domains" | xargs | tr ' ' ',')}"
+echo "firewall: outbound limited to loopback, DNS and https://{$(echo "$domains" | xargs | tr ' ' ',')}" \
+	"${endpoints:+and $(echo "$endpoints" | xargs)}"
