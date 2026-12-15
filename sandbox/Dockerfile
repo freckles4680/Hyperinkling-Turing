@@ -1,11 +1,11 @@
 # A sandbox for Claude Code on the machine with the GPU: the agent edits, builds, tests and
-# benchmarks this repository with nothing else of the host in reach. See docs/claude-sandbox.md.
+# benchmarks one workspace folder with nothing else of the host in reach. See README.md.
 #
-#   sandbox/setup.sh          # writes sandbox/.env, builds this image, checks GPU and firewall
+#   setup.sh          # writes .env and compose.mounts.yml, builds this image, checks GPU and firewall
 #
-# The image holds no Python, CUDA or vLLM of its own. The project's venv/ was made on the host
-# (uv's Python 3.14, the CUDA toolkit in venv/cuda_home), with absolute paths inside it, so
-# compose.yml mounts the project, uv's Python and the toolkit at the same paths as on the host.
+# The image holds no Python, CUDA or vLLM of its own. A workspace's venv/ is made on the host
+# (e.g. uv's Python 3.14, the CUDA toolkit in venv/cuda_home), with absolute paths inside it, so
+# setup.sh mounts the workspace, uv's Python and the toolkit at the same paths as on the host.
 # BASE is the host's distribution (setup.sh reads /etc/os-release): the vLLM extension built on
 # the host then finds the same glibc, libstdc++ and compiler in here.
 ARG BASE=ubuntu:24.04
@@ -33,7 +33,7 @@ RUN set -eux; \
         rm -rf /var/lib/apt/lists/*; \
     fi
 
-# The agent's user has the host user's ids, so files it writes in the project stay yours.
+# The agent's user has the host user's ids, so files it writes in the workspace stay yours.
 # (Ubuntu images ship a user "ubuntu" with uid 1000: it makes way.)
 RUN set -eux; \
     if id ubuntu > /dev/null 2>&1; then userdel -r ubuntu || true; fi; \

@@ -1,8 +1,44 @@
+# Agent sandboxes: Claude Code and Hermes, with the GPU, in Docker
+
+This folder holds two sandboxes: Claude Code (this page) and Hermes Agent
+([hermes/README.md](hermes/README.md)). Both work on one workspace folder of your choice, with
+the GPU, your uid without root powers, and an outbound allowlist.
+
+## Standalone: without the rest of the repository
+
+Nothing in `sandbox/` needs the rest of this repository. Copy it anywhere and point it at the
+folder the agent should work in:
+
+```bash
+sandbox/export.sh ~/agent-sandbox          # the scripts, Dockerfiles and docs; no local settings
+WORKSPACE=~/projects/myrepo ~/agent-sandbox/setup.sh                        # Claude Code
+WORKSPACE=~/projects/myrepo BASE_URL=http://<server>:8080/v1 ~/agent-sandbox/hermes/setup.sh
+~/agent-sandbox/agent.sh claude            # or ~/agent-sandbox/hermes/hermes.sh
+```
+
+`WORKSPACE` is mounted read-write at its host path. When `sandbox/` sits inside a git checkout
+and `WORKSPACE` is not set, that checkout is the workspace (as in this repository). Setup keeps
+the last settings in `.env` next to it, so later runs need no variables. The workspace needs
+nothing from this project: if it has a uv `venv/` (and `venv/cuda_home`), its Python and CUDA
+toolkit are mounted read-only too; its `models/` and `hf-cache/` are mounted read-only over it,
+when they exist. `EXTRA_RO="/path/a /path/b"` mounts more folders read-only, `HF_CACHE=/path`
+a Hugging Face cache outside the workspace.
+
+The images, home volumes (login, Hermes's memory) and secrets files keep their names
+(`hyperinkling-sandbox`, `hyperinkling-hermes`, `~/.config/hyperinkling-sandbox/`), so a copy
+picks up what an earlier setup made. Run only one copy of each sandbox at a time: two copies
+share one container name.
+
+What stays specific to this repository: `scripts/claude_loop.py` (the measure-and-keep loop
+below) lives in the workspace, not in `sandbox/`, and the managed settings deny edits to
+paths of this project (`bench/`, `scripts/claude_loop.py`, `models/`); in another workspace
+those rules match nothing and do no harm.
+
 # Claude Code on the 2080 Ti box, sandboxed, in a loop
 
 This sets up Claude Code on the machine with the GPU so that it can change code, run the
 tests and benchmarks itself, and keep going until a number is reached, without you
-pasting logs back. It runs in a Docker container that holds only this project, can reach
+pasting logs back. It runs in a Docker container that holds only the workspace, can reach
 only Anthropic's API, and has the one GPU.
 
 ```
@@ -25,7 +61,7 @@ of this:
 
 | | In the sandbox | Not in reach |
 |---|---|---|
-| Files | the project, read-write, at its host path; `models/` and `hf-cache/` read-only; uv's Python and the CUDA toolkit read-only | your home, `~/.ssh`, git credentials, the Docker socket, other disks |
+| Files | the workspace (this repository, or `WORKSPACE`), read-write, at its host path; `models/` and `hf-cache/` read-only; uv's Python and the CUDA toolkit read-only | your home, `~/.ssh`, git credentials, the Docker socket, other disks |
 | Network | loopback (its test servers), DNS, HTTPS to `api.anthropic.com`, `claude.ai`, `claude.com`, `console.anthropic.com`, `platform.claude.com` | GitHub, Hugging Face, PyPI, your LAN, Tailscale peers |
 | Ports | none published: servers it starts are visible inside only and never clash with yours on 8080 | |
 | Privileges | your uid, no capabilities, no sudo | the firewall (only root at container start sets it) |
@@ -39,9 +75,9 @@ settings, which no other settings file can override. It denies edits to the benc
 for edits to those files and throws such a change away, because a deny rule cannot stop
 every way a shell can write a file.
 
-Three things it does not stop. Claude can read any file in the project. It can send data
+Three things it does not stop. Claude can read any file in the workspace. It can send data
 to Anthropic's API, which it has to reach anyway. And DNS lookups go out, as in Anthropic's
-own reference container. Keep secrets out of the project folder. The login token lives
+own reference container. Keep secrets out of the workspace folder. The login token lives
 in `~/.config/hyperinkling-sandbox/secrets.env`, outside it.
 
 **Why not the repo's Dockerfile and docker-compose.yml?** They build the serving image:
@@ -114,10 +150,13 @@ sandbox/setup.sh
 ```
 
 It refuses to go on if something is missing. It checks Docker and the nvidia runtime, finds
-the venv's Python and the CUDA toolkit from `venv/cuda_home`, and writes `sandbox/.env`. Then
-it builds the image (a few minutes), starts the container, and checks from inside: the GPU is
-visible, torch sees `(7, 5)`, the agent has your uid, Hugging Face is blocked, and Claude Code
-starts. Options:
+the workspace's venv Python and the CUDA toolkit from `venv/cuda_home` (both optional), and
+writes `sandbox/.env` and `sandbox/compose.mounts.yml`. Then it builds the image (a few
+minutes), starts the container, and checks from inside: the GPU is visible, torch sees
+`(7, 5)` (when the workspace has a venv), the agent has your uid, Hugging Face is blocked, and
+Claude Code starts. Everything it prints is also in `sandbox/setup.txt`, to share. Options:
+
+- `WORKSPACE=/path` works in another folder (see "Standalone" above).
 
 - `EXTRA_PACKAGES=...` adds distribution packages, for example the gcc-15 package if your
   host compiles CUDA with a gcc beside the default one (CLAUDE.md).
@@ -126,7 +165,7 @@ starts. Options:
 - `REBUILD=1` builds from scratch. Claude Code does not update itself in the sandbox, so do
   this to get a new version.
 
-Run it again after moving the project, or after rebuilding `venv/` with another Python
+Run it again after moving the workspace, or after rebuilding `venv/` with another Python
 or CUDA toolkit.
 
 ### 4. Free the GPU
@@ -141,7 +180,7 @@ processes.
 ### 5. Try it interactively first
 
 ```bash
-sandbox/agent.sh                 # a shell in the sandbox, in the project
+sandbox/agent.sh                 # a shell in the sandbox, in the workspace
 sandbox/agent.sh claude          # Claude Code; ask it to run tests/test_fp16.py
 ```
 

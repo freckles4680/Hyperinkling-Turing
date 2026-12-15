@@ -1,8 +1,8 @@
 # Hermes Agent (Nous Research) in a sandbox with the GPU, built like the Claude Code one next to
 # it (../Dockerfile): your uid, no capabilities, an outbound allowlist set by root at start. See
-# docs/hermes-sandbox.md.
+# README.md.
 #
-#   sandbox/hermes/setup.sh       # writes sandbox/hermes/.env, builds this image, checks it
+#   hermes/setup.sh       # writes hermes/.env, builds this image, checks it
 #
 # Build context: sandbox/ (for init-firewall.sh and entrypoint.sh, shared with Claude's image).
 ARG BASE=ubuntu:24.04
@@ -15,8 +15,8 @@ ARG EXTRA_PACKAGES=""
 ARG HERMES_INSTALL_ARGS=""
 
 # git, curl, tar, xz: Hermes's installer. libatomic: the Node.js it installs. iptables: the
-# firewall. util-linux (setpriv), procps, iproute: the entrypoint and the project's scripts.
-# gcc: Triton compiles a launcher at run time. python3, jq, tmux: the project's scripts.
+# firewall. util-linux (setpriv), procps, iproute: the entrypoint and the workspace's scripts.
+# gcc: Triton compiles a launcher at run time. python3, jq, tmux: scripts.
 RUN set -eux; \
     if command -v dnf > /dev/null; then \
         dnf install -y --setopt=install_weak_deps=False git curl ca-certificates tar xz \
