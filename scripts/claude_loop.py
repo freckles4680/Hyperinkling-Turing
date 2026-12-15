@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Let Claude Code improve a measured number on this machine until a target is hit.
 
-Runs inside the sandbox (docs/claude-sandbox.md). Each iteration:
+Runs inside the sandbox (sandbox/README.md). Each iteration:
 
   1. Claude (headless, `claude -p`) makes one change toward the goal and commits it.
   2. This script, not Claude, checks the change: protected files untouched, the gate

@@ -1,12 +1,12 @@
-# Hermes Agent sandbox with the GPU. sandbox/hermes/setup.sh writes .env (the settings below)
-# and compose.mounts.yml (the read-only mounts the workspace needs); docs/hermes-sandbox.md.
+# Hermes Agent sandbox with the GPU. setup.sh writes .env (the settings below)
+# and compose.mounts.yml (the read-only mounts the workspace needs); README.md.
 #
 #   sandbox/hermes/hermes.sh            # Hermes, interactive, in the workspace
 #   sandbox/hermes/hermes.sh shell      # a shell in the sandbox
 #
 # What the container can reach:
-#   files    the workspace (read-write) at its host path; models/, hf-cache/, the venv's Python
-#            and the CUDA toolkit read-only (compose.mounts.yml). No home, no ~/.ssh, no git
+#   files    the workspace (read-write) at its host path; its models/, hf-cache/, venv's Python,
+#            CUDA toolkit and EXTRA_RO read-only (compose.mounts.yml). No home, no ~/.ssh, no git
 #            credentials, no Docker socket.
 #   network  loopback, DNS, the model server (ALLOW_ENDPOINTS) and the cloud provider's HTTPS
 #            host (FIREWALL_DOMAINS). Nothing else, no published port.
@@ -64,9 +64,8 @@ services:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: "*"
-    working_dir: ${WORKSPACE:?run sandbox/hermes/setup.sh first}
+    # The workspace and the read-only mounts: compose.mounts.yml.
     volumes:
-      - ${WORKSPACE}:${WORKSPACE}
       # Hermes itself, its config, memory, skills and sessions. Filled from the image on the
       # first start; `hermes.sh update` updates Hermes in here.
       - hermes-home:/home/agent

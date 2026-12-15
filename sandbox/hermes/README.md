@@ -2,7 +2,7 @@
 
 This runs [Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research's
 open-source agent) in a Docker container built the same way as the Claude Code sandbox
-(`docs/claude-sandbox.md`): it has the GPU, one workspace folder, your uid without any root
+(`../README.md`): it has the GPU, one workspace folder, your uid without any root
 powers, and an outbound allowlist. Hermes talks to your local model server by default, or to a
 cloud provider for a run that needs the GPU free.
 
@@ -12,13 +12,16 @@ sandbox/hermes/hermes.sh                                           # Hermes, int
 sandbox/hermes/hermes.sh --provider openrouter -m anthropic/claude-sonnet-4.5   # cloud model
 ```
 
-Setup writes one file to share if something fails: `.local/hermes-setup.txt`.
+Setup writes one file to share if something fails: `sandbox/hermes/setup.txt`.
+
+This folder does not need the rest of the repository: copy the whole `sandbox/` folder anywhere
+with `sandbox/export.sh <dest>` and set `WORKSPACE` (see "Standalone" in `../README.md`).
 
 ## What it can reach
 
 | | In the sandbox | Not in reach |
 |---|---|---|
-| Files | the workspace (default: this repository) read-write at its host path; `models/`, `hf-cache/`, the venv's uv Python and CUDA toolkit read-only; anything in `EXTRA_RO` read-only | your home, `~/.ssh`, git credentials, the Docker socket, other disks |
+| Files | the workspace (`WORKSPACE`; default: the git checkout that holds `sandbox/`) read-write at its host path; `models/`, `hf-cache/`, the venv's uv Python and CUDA toolkit read-only; anything in `EXTRA_RO` read-only | your home, `~/.ssh`, git credentials, the Docker socket, other disks |
 | Network | loopback, DNS, the model server's host and port only, HTTPS to the cloud provider (`CLOUD_DOMAINS`, default `openrouter.ai`) and to `ALLOW_DOMAINS` | GitHub, PyPI, Hugging Face, the web, your LAN and Tailscale peers (except the model server's port) |
 | Ports | none published | |
 | Privileges | your uid, no capabilities, no sudo | the firewall (only root at container start sets it) |
@@ -35,7 +38,7 @@ and messaging tools have no network to use unless you open hosts for them.
 
 ### 1. Docker and the NVIDIA Container Toolkit
 
-Already done if the Claude Code sandbox works (`docs/claude-sandbox.md`, step 1). Check with
+Already done if the Claude Code sandbox works (`../README.md`, step 1). Check with
 `docker run --rm --gpus all ubuntu:24.04 nvidia-smi`.
 
 ### 2. The model server
@@ -75,7 +78,9 @@ firewall. Then it points Hermes at the server: provider `local`, the first model
 Later runs keep the last settings. Options, as environment variables:
 
 - `MODEL=<id>` picks the model; `CONTEXT_LENGTH=131072` if Hermes cannot detect the window.
-- `WORKSPACE=/path` works in another folder instead of this repository.
+- `WORKSPACE=/path` works in another folder instead of the repository that holds `sandbox/`
+  (required for a standalone copy).
+- `HF_CACHE=/path` mounts a Hugging Face cache outside the workspace read-only.
 - `CLOUD_DOMAINS="api.anthropic.com"` for another cloud provider (`""`: local only).
 - `ALLOW_DOMAINS="pypi.org files.pythonhosted.org"` opens more hosts.
 - `EXTRA_RO="/path/a /path/b"` mounts more folders read-only.

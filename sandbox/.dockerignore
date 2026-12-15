@@ -1,2 +1,5 @@
-.env
+**/.env
+**/compose.mounts.yml
+**/setup.txt
 .empty/
+*.md

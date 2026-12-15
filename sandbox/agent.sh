@@ -2,14 +2,15 @@
 # Run a command in the sandbox as the agent user (never as root: root could change the
 # firewall). With no command, a shell. The container is started if it is not running.
 #
-#   sandbox/agent.sh                      # bash in the project
+#   sandbox/agent.sh                      # bash in the workspace (in the folder you are in,
+#                                         # when that is inside it)
 #   sandbox/agent.sh claude               # Claude Code, interactive, in the sandbox
 #   sandbox/agent.sh up | down | logs     # the container itself
 #   sandbox/agent.sh python3 scripts/claude_loop.py --goal ... --target ...
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-[ -f "$here/.env" ] || { echo "agent: run sandbox/setup.sh first" >&2; exit 1; }
-compose=(docker compose -f "$here/compose.yml")
+[ -f "$here/.env" ] && [ -f "$here/compose.mounts.yml" ] || { echo "agent: run $here/setup.sh first" >&2; exit 1; }
+compose=(docker compose -f "$here/compose.yml" -f "$here/compose.mounts.yml")
 case "${1:-}" in
 	up) exec "${compose[@]}" up -d ;;
 	down) exec "${compose[@]}" down ;;
@@ -19,7 +20,10 @@ if ! "${compose[@]}" ps --status running -q claude | grep -q .; then
 	"${compose[@]}" up -d
 	sleep 3
 fi
+workspace=$(sed -n 's/^WORKSPACE=//p' "$here/.env")
+dir=$(pwd -P)
+case "$dir/" in "$workspace"/*) ;; *) dir=$workspace ;; esac
 tty=()
 [ -t 0 ] && [ -t 1 ] || tty=(-T)
 [ $# -gt 0 ] || set -- bash
-exec "${compose[@]}" exec "${tty[@]}" -u agent claude "$@"
+exec "${compose[@]}" exec ${tty[@]+"${tty[@]}"} -u agent -w "$dir" claude "$@"

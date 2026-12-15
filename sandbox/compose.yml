@@ -1,13 +1,14 @@
-# Claude Code sandbox with the GPU. sandbox/setup.sh writes sandbox/.env (the paths below)
-# and builds the image; docs/claude-sandbox.md has the steps.
+# Claude Code sandbox with the GPU. setup.sh writes .env (the settings below) and
+# compose.mounts.yml (the workspace and what it needs read-only), and builds the image;
+# README.md has the steps.
 #
-#   docker compose -f sandbox/compose.yml up -d     # or: sandbox/agent.sh up
+#   sandbox/agent.sh up                             # the container
 #   sandbox/agent.sh                                # a shell in it, as the agent user
 #
 # What the container can reach:
-#   files    the project (read-write) at its host path, models/ and hf-cache/ read-only, uv's
-#            Python and the CUDA toolkit read-only. Nothing else of the host: no home, no
-#            ~/.ssh, no git credentials, no Docker socket.
+#   files    the workspace (read-write) at its host path; its models/ and hf-cache/, its
+#            venv's uv Python and CUDA toolkit, and EXTRA_RO read-only (compose.mounts.yml).
+#            Nothing else of the host: no home, no ~/.ssh, no git credentials, no Docker socket.
 #   network  loopback, DNS, HTTPS to Anthropic (init-firewall.sh). No port is published, so
 #            the test servers it starts are reachable from inside only, and do not clash
 #            with a server on the host's 8080.
@@ -60,14 +61,8 @@ services:
       GIT_CONFIG_COUNT: "1"
       GIT_CONFIG_KEY_0: safe.directory
       GIT_CONFIG_VALUE_0: "*"
-    working_dir: ${PROJECT:?run sandbox/setup.sh first}
+    # The workspace and the read-only mounts: compose.mounts.yml.
     volumes:
-      - ${PROJECT}:${PROJECT}
-      - ${PROJECT}/models:${PROJECT}/models:ro
-      - ${HF_CACHE:-${PROJECT}/hf-cache}:${HF_CACHE:-${PROJECT}/hf-cache}:ro
-      - ${UV_PYTHON}:${UV_PYTHON}:ro
-      - ${CUDA_SRC}:${CUDA_DIR}:ro
-      - ${NSYS_SRC:-./.empty}:${NSYS_DST:-/opt/no-nsys}:ro
       # Claude's login and session history, Triton/FlashInfer/vLLM compile caches.
       - claude-home:/home/agent
 

@@ -1,8 +1,12 @@
 #!/bin/bash
-# Set up Hermes Agent in a Docker sandbox with the GPU (docs/hermes-sandbox.md): checks the host,
-# writes sandbox/hermes/.env and compose.mounts.yml, builds the image, starts the container,
-# checks the GPU, the firewall and the model server from inside, and points Hermes at the model.
-# Everything it prints also goes to one file to share: .local/hermes-setup.txt
+# Set up Hermes Agent in a Docker sandbox with the GPU (README.md): checks the host, writes .env
+# and compose.mounts.yml next to this script, builds the image, starts the container, checks the
+# GPU, the firewall and the model server from inside, and points Hermes at the model.
+# Everything it prints also goes to one file to share: setup.txt, next to this script.
+#
+# The sandbox folder works on its own (../export.sh copies it anywhere): WORKSPACE names the
+# folder Hermes works in. Inside a git checkout (sandbox/ in a repository), that checkout is
+# the default.
 #
 #   BASE_URL=http://100.101.102.103:8080/v1 sandbox/hermes/setup.sh     # first time
 #   sandbox/hermes/setup.sh                                             # again: keeps .env
@@ -13,43 +17,29 @@
 #                   http://host.docker.internal:<port>/v1 for one bound to 0.0.0.0.
 #   MODEL           the model id to ask for (default: the first one the server lists)
 #   CONTEXT_LENGTH  tell Hermes the context window if it cannot detect it (it needs 64k+)
-#   WORKSPACE       the folder Hermes works in, read-write (default: this repository)
+#   WORKSPACE       the folder Hermes works in, read-write (default: the git checkout that
+#                   holds the sandbox folder, if any)
 #   CLOUD_DOMAINS   HTTPS hosts of the cloud provider for runs that need the GPU free
 #                   (default: openrouter.ai; empty: local model only)
 #   ALLOW_DOMAINS   more HTTPS hosts, e.g. "pypi.org files.pythonhosted.org"
 #   EXTRA_RO        more host folders to mount read-only at the same path
+#   HF_CACHE        a Hugging Face cache outside the workspace, read-only
 #   MEM_LIMIT       memory cap (default 26g), EXTRA_PACKAGES, BASE (base image)
 #   REBUILD=1       build the image from scratch (Hermes itself updates with hermes.sh update)
 set -euo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-project=$(cd "$here/../.." && pwd)
+sandbox=$(cd "$here/.." && pwd)
+tag=hermes-setup
+# shellcheck source=../lib.sh
+. "$sandbox/lib.sh"
 cd "$here"
-mkdir -p "$project/.local"
-log=$project/.local/hermes-setup.txt
+log=$here/setup.txt
 exec > >(tee "$log") 2>&1
-die() { echo "hermes-setup: $*" >&2; echo "hermes-setup: log in $log" >&2; exit 1; }
-say() { echo "hermes-setup: $*"; }
 say "$(date -Is) on $(hostname), $(. /etc/os-release && echo "$PRETTY_NAME")"
 
-# Earlier answers, unless given again now.
-if [ -f "$here/.env" ]; then
-	while IFS='=' read -r key value; do
-		case "$key" in
-		BASE_URL | MODEL | CONTEXT_LENGTH | WORKSPACE | CLOUD_DOMAINS | ALLOW_DOMAINS | EXTRA_RO | \
-			MEM_LIMIT | EXTRA_PACKAGES | BASE)
-			if [ -z "${!key+set}" ]; then export "$key=$value"; fi ;;
-		esac
-	done < <(sed -n 's/^LOCAL_BASE_URL=/BASE_URL=/; s/^LOCAL_MODEL=/MODEL=/; /^[A-Z_]*=/p' "$here/.env")
-fi
-
-# --- the host --------------------------------------------------------------------------
-command -v docker > /dev/null || die "docker is not installed (docs/claude-sandbox.md, step 1)"
-docker compose version > /dev/null 2>&1 || die "the docker compose plugin is missing"
-docker info > /dev/null 2>&1 || die "cannot talk to the Docker daemon (is it running? is ${USER:-your user} in the docker group?)"
-docker info --format '{{json .Runtimes}}' | grep -q nvidia \
-	|| die "Docker has no nvidia runtime: install the NVIDIA Container Toolkit and run" \
-		"'sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker'"
-nvidia-smi > /dev/null 2>&1 || die "nvidia-smi fails on the host"
+sb_load_env "$here/.env" BASE_URL MODEL CONTEXT_LENGTH WORKSPACE CLOUD_DOMAINS ALLOW_DOMAINS \
+	EXTRA_RO HF_CACHE MEM_LIMIT EXTRA_PACKAGES BASE SECRETS_FILE
+sb_check_host
 
 # --- the model server ----------------------------------------------------------------------
 [ -n "${BASE_URL:-}" ] || die "set BASE_URL to the model server, e.g." \
@@ -69,77 +59,19 @@ case "${endpoint%:*}" in
 			"to 0.0.0.0 and use http://host.docker.internal:${endpoint##*:}/v1" ;;
 esac
 
-# --- what the workspace needs, read-only, at the same paths ---------------------------------
-workspace=$(cd "${WORKSPACE:-$project}" && pwd -P) || die "WORKSPACE ${WORKSPACE:-} does not exist"
-ro=()
-if [ -x "$workspace/venv/bin/python" ]; then
-	# A uv venv links through uv's Python folders outside the workspace (as in ../setup.sh).
-	uv_python=$(python3 - "$workspace" <<-'PY'
-		import os, sys
-		project = os.path.realpath(sys.argv[1])
-		path, hops = os.path.join(project, "venv", "bin", "python"), []
-		for _ in range(40):
-		    hops.append(path)
-		    if not os.path.islink(path):
-		        break
-		    path = os.path.join(os.path.dirname(path), os.readlink(path))
-		hops.append(os.path.realpath(path))
-		cfg = os.path.join(project, "venv", "pyvenv.cfg")
-		for line in open(cfg) if os.path.exists(cfg) else ():
-		    key, _, value = line.partition("=")
-		    if key.strip() == "home":
-		        hops.append(os.path.join(value.strip(), "python"))
-		outside = [os.path.dirname(os.path.dirname(os.path.abspath(h))) for h in hops
-		           if not os.path.abspath(h).startswith(project + os.sep)]
-		print(os.path.commonpath(outside) if outside else "")
-		PY
-	)
-	case "$uv_python" in
-		'' | /usr | /usr/local | /usr/*) ;; # inside the workspace, or the system's (in the image)
-		/ | /home | "$HOME") say "venv/bin/python's links spread over $uv_python: not mounted, the venv will not run" ;;
-		*) ro+=("$uv_python:$uv_python") ;;
-	esac
-	cuda_dir=$(cat "$workspace/venv/cuda_home" 2> /dev/null || true)
-	if [ -n "$cuda_dir" ] && [ -d "$cuda_dir" ]; then ro+=("$(readlink -f "$cuda_dir"):$cuda_dir"); fi
-fi
-for sub in models hf-cache; do
-	if [ -d "$workspace/$sub" ]; then ro+=("$workspace/$sub:$workspace/$sub"); fi
-done
-for path in ${EXTRA_RO:-}; do
-	[ -e "$path" ] || die "EXTRA_RO: $path does not exist"
-	path=$(readlink -f "$path")
-	ro+=("$path:$path")
-done
-{
-	echo "# Written by sandbox/hermes/setup.sh; run it again rather than editing by hand."
-	echo "services:"
-	echo "  hermes:"
-	if [ ${#ro[@]} -eq 0 ]; then
-		echo "    volumes: []"
-	else
-		echo "    volumes:"
-		for m in "${ro[@]}"; do echo "      - \"$m:ro\""; done
-	fi
-} > "$here/compose.mounts.yml"
-
-# --- base image: the host's distribution, so that the venv's extensions find the same libs -----
-base=${BASE:-}
-if [ -z "$base" ]; then
-	# shellcheck disable=SC1091
-	. /etc/os-release
-	case "$ID" in
-		ubuntu | debian | fedora) base=$ID:$VERSION_ID ;;
-		*) die "unknown distribution '$ID': set BASE to a matching image, e.g. BASE=ubuntu:24.04" ;;
-	esac
-fi
+# --- the workspace, and what it needs read-only at the same paths ------------------------------
+WORKSPACE=$(sb_workspace "$sandbox") || exit 1
+sb_ro_mounts "$WORKSPACE"
+sb_write_mounts "$here/compose.mounts.yml" hermes
+base=$(sb_base_image) || exit 1
 
 # --- secrets, outside the workspace (Hermes can read every file in it) -------------------------
 secrets=${SECRETS_FILE:-$HOME/.config/hyperinkling-sandbox/hermes.env}
 if [ ! -f "$secrets" ]; then
 	mkdir -p "$(dirname "$secrets")"
 	(umask 077 && cat > "$secrets") <<-'EOF'
-		# Keys for the Hermes sandbox (sandbox/hermes/setup.sh). Restart after a change:
-		# sandbox/hermes/hermes.sh down; sandbox/hermes/hermes.sh up
+		# Keys for the Hermes sandbox (hermes/setup.sh). Restart after a change:
+		# hermes/hermes.sh down; hermes/hermes.sh up
 		# The local model server's key (its API_KEY), empty if it takes none.
 		LOCAL_API_KEY=
 		# A cloud provider for runs that need the GPU free (CLOUD_DOMAINS opens its host):
@@ -152,7 +84,8 @@ chmod 600 "$secrets"
 cloud=${CLOUD_DOMAINS-openrouter.ai}
 cat > "$here/.env" <<-EOF
 	# Written by sandbox/hermes/setup.sh on $(date -I); run it again rather than editing by hand.
-	WORKSPACE=$workspace
+	WORKSPACE=$WORKSPACE
+	NSYS_BIN=${NSYS_BIN:-/usr/local/bin}
 	LOCAL_BASE_URL=$BASE_URL
 	LOCAL_MODEL=${MODEL:-}
 	CONTEXT_LENGTH=${CONTEXT_LENGTH:-}
@@ -161,6 +94,7 @@ cat > "$here/.env" <<-EOF
 	FIREWALL_DOMAINS=$cloud
 	ALLOW_DOMAINS=${ALLOW_DOMAINS:-}
 	EXTRA_RO=${EXTRA_RO:-}
+	HF_CACHE=${HF_CACHE:-}
 	BASE=$base
 	UID=$(id -u)
 	GID=$(id -g)
@@ -168,8 +102,8 @@ cat > "$here/.env" <<-EOF
 	MEM_LIMIT=${MEM_LIMIT:-26g}
 	SECRETS_FILE=$secrets
 EOF
-say "wrote sandbox/hermes/.env: workspace $workspace, model server $endpoint, cloud ${cloud:-none}, base $base"
-say "read-only mounts: ${ro[*]:-none}"
+say "wrote .env: workspace $WORKSPACE, model server $endpoint, cloud ${cloud:-none}, base $base"
+say "read-only mounts: ${RO[*]:-none}"
 
 # --- build, start, check --------------------------------------------------------------------
 compose=(docker compose -f "$here/compose.yml" -f "$here/compose.mounts.yml")
@@ -177,21 +111,14 @@ build_args=()
 [ -n "${REBUILD:-}" ] && build_args=(--no-cache --pull)
 "${compose[@]}" build ${build_args[@]+"${build_args[@]}"}
 "${compose[@]}" up -d --force-recreate
-for _ in $(seq 30); do
-	"${compose[@]}" logs hermes 2> /dev/null | grep -q 'firewall: outbound limited' && break
-	if ! "${compose[@]}" ps --status running -q hermes | grep -q .; then
-		"${compose[@]}" logs hermes >&2
-		die "the container stopped (log above)"
-	fi
-	sleep 1
-done
+sb_wait_firewall hermes
 "${compose[@]}" logs hermes
 inside() { "${compose[@]}" exec -T -u agent hermes "$@"; }
 say "checks from inside the container:"
 inside nvidia-smi --query-gpu=name,memory.total,compute_cap --format=csv,noheader \
 	|| die "no GPU in the container"
-if [ -x "$workspace/venv/bin/python" ]; then
-	inside "$workspace/venv/bin/python" -c 'import torch; print("torch", torch.__version__, "cuda", torch.cuda.is_available(), torch.cuda.get_device_capability())' \
+if [ -x "$WORKSPACE/venv/bin/python" ]; then
+	inside "$WORKSPACE/venv/bin/python" -c 'import torch; print("torch", torch.__version__, "cuda", torch.cuda.is_available(), torch.cuda.get_device_capability())' \
 		|| say "WARNING: the workspace's venv does not run in the container (error above); Hermes itself does not need it"
 fi
 inside id -u | grep -qx "$(id -u)" || die "the agent does not have your uid"
@@ -228,5 +155,5 @@ inside hermes config set telemetry.shared_metrics.enabled false
 inside hermes config set telemetry.shared_metrics.send false
 inside hermes config set terminal.backend local
 say "Hermes uses provider 'local' ($BASE_URL, model $MODEL) by default"
-say "ready. Try: sandbox/hermes/hermes.sh -z 'Say hello and list the files here'"
-say "then:      sandbox/hermes/hermes.sh            (interactive, in tmux for long work)"
+say "ready. Try: $here/hermes.sh -z 'Say hello and list the files here'"
+say "then:      $here/hermes.sh            (interactive, in tmux for long work)"
